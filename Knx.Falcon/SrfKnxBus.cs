@@ -5,11 +5,12 @@ using Microsoft.Extensions.Logging;
 
 namespace SRF.Network.Knx.Falcon;
 
-public class SrfKnxBus : IKnxBus
+public class SrfKnxBus : IKnxBus, IDisposable
 {
     private readonly FSDK.KnxBus _knxBus;
     private readonly ILogger<SrfKnxBus> _logger;
     private readonly TimeProvider _timeProvider;
+    private bool _disposed;
 
     public SrfKnxBus(FSDK.KnxBus knxBus, ILogger<SrfKnxBus> logger, TimeProvider timeProvider)
     {
@@ -99,5 +100,15 @@ public class SrfKnxBus : IKnxBus
             Value = new SRF.Knx.Core.GroupValue(e.Value.Value)
         };
         MessageReceived?.Invoke(sender, new KnxMessageReceivedEventArgs(groupEventArgs, _timeProvider.GetUtcNow()));
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+
+        _disposed = true;
+        _knxBus.ConnectionStateChanged -= OnConnectionStateChanged;
+        _knxBus.GroupMessageReceived -= OnGroupMessageReceived;
     }
 }

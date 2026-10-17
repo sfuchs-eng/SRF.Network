@@ -101,6 +101,8 @@ public class MqttBrokerConnection : IHostedService, IMqttBrokerConnection, IDisp
 
     public async Task StartAsync(CancellationToken cancellationToken)
     {
+        AbortOperations.Cancel();
+        AbortOperations.Dispose();
         AbortOperations = new CancellationTokenSource();
 
         var mqttFactory = MqttClientFactory;
@@ -149,7 +151,9 @@ public class MqttBrokerConnection : IHostedService, IMqttBrokerConnection, IDisp
     private async Task<bool> TryConnect(CancellationToken cancellationToken)
     {
         var cltOptions = GetMqttClientOptions();
-        var conRes = await (Client?.ConnectAsync(cltOptions, CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, new CancellationTokenSource(10000).Token).Token)
+        using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
+        var conRes = await (Client?.ConnectAsync(cltOptions, linkedCts.Token)
             ?? throw new MqttException("No client available"));
         Logger.LogTrace("MQTT connect ResultCode: {mqttConnRes}", conRes.ResultCode);
         if (conRes.ResultCode != MqttClientConnectResultCode.Success || !Client.IsConnected)
@@ -358,14 +362,29 @@ public class MqttBrokerConnection : IHostedService, IMqttBrokerConnection, IDisp
             return;
         var clt = Client;
         Client = null;
+        if (clt is not null)
+        {
+            clt.ConnectedAsync -= Client_ConnectedAsync;
+            clt.DisconnectedAsync -= Client_DisconnectedAsync;
+            clt.ApplicationMessageReceivedAsync -= Client_ApplicationMessageReceivedAsync;
+        }
         clt?.Dispose();
+        if (disposing)
+        {
+            AbortOperations.Cancel();
+            AbortOperations.Dispose();
+            PendingSubscriptions.Dispose();
+            PublishingQueue.Dispose();
+            synchronizeConnected.Dispose();
+        }
         disposed = true;
     }
 
     async Task Client_ApplicationMessageReceivedAsync(MqttApplicationMessageReceivedEventArgs arg)
     {
         Logger.LogTrace("MQTT msg received: ContentType = {appMsgContentType}, PayloadAsString = '{appMsgPayload}'", arg.ApplicationMessage.ContentType, arg.ApplicationMessage.ConvertPayloadToString());
-        var canceller = CancellationTokenSource.CreateLinkedTokenSource(AbortOperations.Token, new CancellationTokenSource(TimeSpan.FromMinutes(30)).Token);
+        using var timeoutCts = new CancellationTokenSource(TimeSpan.FromMinutes(30));
+        using var canceller = CancellationTokenSource.CreateLinkedTokenSource(AbortOperations.Token, timeoutCts.Token);
         var matchingHandlerTasks = Subscriptions
             .Where(s => MqttTopicFilterComparer.Compare(arg.ApplicationMessage.Topic, s.TopicPattern) == MqttTopicFilterCompareResult.IsMatch)
             .Select(s => Task.Run(() =>

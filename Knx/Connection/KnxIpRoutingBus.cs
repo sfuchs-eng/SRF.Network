@@ -17,7 +17,7 @@ namespace SRF.Network.Knx.Connection;
 /// connection-string fallback for unset values.
 /// </para>
 /// </summary>
-public class KnxIpRoutingBus : IKnxBus
+public class KnxIpRoutingBus : IKnxBus, IDisposable
 {
     private readonly IUdpMulticastClient _udpClient;
     private readonly IKnxIpRoutingQueue _sendQueue;
@@ -26,6 +26,7 @@ public class KnxIpRoutingBus : IKnxBus
     private readonly IndividualAddress _localAddress;
     private readonly KnxIpRoutingPayloadProvider _payloadProvider = new();
     private readonly TimeProvider _timeProvider;
+    private bool _disposed;
 
     /// <summary>
     /// Initializes a new instance of <see cref="KnxIpRoutingBus"/>.
@@ -181,5 +182,15 @@ public class KnxIpRoutingBus : IKnxBus
         {
             return new IndividualAddress(fallback);
         }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+
+        _disposed = true;
+        _udpClient.ConnectionStatusChanged -= OnUdpConnectionStatusChanged;
+        _udpClient.MessageReceived -= OnUdpMessageReceived;
     }
 }

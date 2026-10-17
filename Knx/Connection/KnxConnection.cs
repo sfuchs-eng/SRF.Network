@@ -9,12 +9,13 @@ namespace SRF.Network.Knx.Connection;
 /// Represents a connection to a KNX bus, managing the connection state, handling incoming messages, and providing an interface for sending messages.
 /// It uses <see cref="IKnxBus"/> for interacting with the underlying KNX bus and its connection protocols.
 /// </summary>
-public class KnxConnection : IKnxConnection
+public class KnxConnection : IKnxConnection, IDisposable
 {
     private readonly KnxConnectionOptions config;
     private readonly ILogger<KnxConnection> logger;
     private readonly IKnxBus knxBus;
     private readonly IDptResolver _dptResolver;
+    private bool _disposed;
 
     public bool IsConnected { get => knxBus.IsConnected; }
 
@@ -60,9 +61,12 @@ public class KnxConnection : IKnxConnection
         }
         */
 
-        knxBus.ConnectionStateChanged += (s, e) => { OnConnectionStatusChanged(e); };
+        knxBus.ConnectionStateChanged += OnBusConnectionStateChanged;
         knxBus.MessageReceived += OnBusMessageReceived;
     }
+
+    private void OnBusConnectionStateChanged(object? sender, Knx.KnxConnectionEventArgs e)
+        => OnConnectionStatusChanged(e);
 
     public async Task ConnectAsync(CancellationToken cancellationToken = default)
     {
@@ -132,6 +136,16 @@ public class KnxConnection : IKnxConnection
                 e.KnxMessageContext.GroupEventArgs?.DestinationAddress?.ToString(),
                 e.KnxMessageContext.GroupEventArgs?.SourceAddress?.ToString());
         }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+
+        _disposed = true;
+        knxBus.ConnectionStateChanged -= OnBusConnectionStateChanged;
+        knxBus.MessageReceived -= OnBusMessageReceived;
     }
 
     /*

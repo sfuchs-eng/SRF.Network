@@ -29,6 +29,7 @@ public class KnxConnectionIntegrationTests
     private IUdpMulticastClient _udpClient = null!;
     private IKnxIpRoutingQueue _sendQueue = null!;
     private IDptResolver _dptResolver = null!;
+    private KnxIpRoutingBus _bus = null!;
     private KnxConnection _connection = null!;
     private FakeTimeProvider _timeProvider = null!;
 
@@ -147,14 +148,14 @@ public class KnxConnectionIntegrationTests
         var options = Substitute.For<IOptions<KnxConnectionOptions>>();
         options.Value.Returns(new KnxConnectionOptions { ConnectionString = "Type=IpRouting;KnxAddress=1.1.5" });
 
-        var bus = new KnxIpRoutingBus(
+        _bus = new KnxIpRoutingBus(
             _udpClient, _sendQueue, options,
             Options.Create(new KnxIpRoutingOptions { BusBitRate = 0 }),
             NullLogger<KnxIpRoutingBus>.Instance, _timeProvider);
 
         _connection = new KnxConnection(
             Substitute.For<IKnxLibraryInitialization>(),
-            bus,
+            _bus,
             options,
             NullLogger<KnxConnection>.Instance,
             _dptResolver);
@@ -163,7 +164,12 @@ public class KnxConnectionIntegrationTests
     }
 
     [TearDown]
-    public void TearDown() => _udpClient.Dispose();
+    public void TearDown()
+    {
+        _connection.Dispose();
+        _bus.Dispose();
+        _udpClient.Dispose();
+    }
 
     // ---- Send path: KnxConnection.SendMessageAsync → KnxIpRoutingBus → IKnxIpRoutingQueue ----
 

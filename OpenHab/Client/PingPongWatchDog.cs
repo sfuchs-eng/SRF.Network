@@ -8,7 +8,7 @@ using SRF.Network.OpenHab.EventBus.Events;
 
 namespace SRF.Network.OpenHab.Client
 {
-    internal class PingPongWatchDog
+    internal class PingPongWatchDog : IDisposable
     {
         /// <summary>
         /// Initializes a new instance of the <see cref="T:SRF.Network.OpenHab.Client.PingPongWatchDog"/> class.
@@ -53,6 +53,7 @@ namespace SRF.Network.OpenHab.Client
         {
             Logger.LogTrace("Starting WatchDog...");
             InternalTokenSource?.Cancel(); // ensure nothing remains hanging in case Run is called multiple times. --> may result in a watchdog timeout
+            InternalTokenSource?.Dispose();
             PongTimeout.Stop();
             InternalTokenSource = CancellationTokenSource.CreateLinkedTokenSource(token);
             TimedOut = false;
@@ -83,8 +84,8 @@ namespace SRF.Network.OpenHab.Client
                         Logger.LogWarning(ex, "Watchdog timeout handler failed during shutdown.");
                     }
                 }
-                InternalTokenSource.Cancel();
-                InternalTokenSource.Dispose();
+                InternalTokenSource?.Cancel();
+                InternalTokenSource?.Dispose();
                 InternalTokenSource = null;
                 Logger.LogTrace("Watchdog terminated.");
             }
@@ -135,6 +136,30 @@ namespace SRF.Network.OpenHab.Client
                 await Task.Delay(5000, token);
             }
             Logger.LogTrace("Watchdog ping loop ended.");
+        }
+
+        private bool _disposed;
+
+        public void Dispose()
+        {
+            if (_disposed)
+                return;
+
+            _disposed = true;
+
+            try
+            {
+                Stop();
+            }
+            catch
+            {
+                // Best effort during shutdown.
+            }
+
+            PongTimeout.Elapsed -= PongTimeout_Elapsed;
+            PongTimeout.Dispose();
+            InternalTokenSource?.Dispose();
+            InternalTokenSource = null;
         }
     }
 }

@@ -108,6 +108,12 @@ public class KnxConnectionTests
         _connection = CreateConnection();
     }
 
+    [TearDown]
+    public void TearDown()
+    {
+        _connection.Dispose();
+    }
+
     // -------------------------------------------------------------------------
     // IsConnected
     // -------------------------------------------------------------------------

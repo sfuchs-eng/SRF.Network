@@ -126,6 +126,7 @@ public class KnxIpRoutingBusTests
     [TearDown]
     public void TearDown()
     {
+        _bus.Dispose();
         _udpClient.Dispose();
     }
 

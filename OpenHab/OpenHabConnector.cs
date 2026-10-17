@@ -31,6 +31,7 @@ namespace SRF.Network.OpenHab
             if (IsRunning)
                 throw new Client.ConnectionException("Double start attempt.");
             Logger.LogTrace("Starting OpenHAB connector background loop (ReconnectInterval={ReconnectIntervalMs} ms).", ReconnectInterval);
+            StopConnector?.Dispose();
             StopConnector = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             RunnerTask = Run(StopConnector.Token);
             await Task.CompletedTask;
@@ -52,6 +53,8 @@ namespace SRF.Network.OpenHab
             {
                 Logger.LogTrace("OpenHabConnector terminated by cancellation.");
             }
+            StopConnector?.Dispose();
+            StopConnector = null;
             RunnerTask = null;
             Logger.LogTrace("OpenHAB connector background loop stopped.");
         }

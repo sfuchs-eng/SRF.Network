@@ -18,7 +18,7 @@ namespace SRF.Network.OpenHab.Client;
 /// <summary>
 /// A WebSocket based OpenHAB client to connect to an OpenHAB instance's event bus.
 /// </summary>
-public class EventBusClient : IEventBusClient
+public class EventBusClient : IEventBusClient, IDisposable
 {
     private readonly TimeProvider _timeProvider;
 
@@ -127,13 +127,20 @@ public class EventBusClient : IEventBusClient
             throw new ConnectionException($"Cannot connect if in state {WSClient.State}; need any of {needStatesString}");
         }*/
         StopProcessingTokenSource?.Cancel();
+        StopProcessingTokenSource?.Dispose();
         IsActive = true;
         StopProcessingTokenSource = CancellationTokenSource.CreateLinkedTokenSource(new CancellationToken[] { cancellationToken });
 
         if ( ReceivingQueue == null || ReceivingQueue.IsAddingCompleted )
+        {
+            ReceivingQueue?.Dispose();
             ReceivingQueue = new BlockingCollection<EventReceivedEventArgs>();
+        }
         if ( SendingQueue == null || SendingQueue.IsAddingCompleted )
+        {
+            SendingQueue?.Dispose();
             SendingQueue = new BlockingCollection<IEvent>();
+        }
 
         await CreateAndConnectWebSocket(cancellationToken);
 
@@ -231,7 +238,9 @@ public class EventBusClient : IEventBusClient
         {
             try
             {
+                var previousClient = WSClient;
                 WSClient = new ClientWebSocket();
+                previousClient?.Dispose();
                 if (Options.AllowInsecureTls)
                     WSClient.Options.RemoteCertificateValidationCallback = (_, _, _, _) => true;
 
@@ -537,7 +546,7 @@ public class EventBusClient : IEventBusClient
         }
         // receiving: https://stackoverflow.com/questions/44738862/how-to-decode-websocket-connect-as-a-json-stream
 
-        var cts = CancellationTokenSource.CreateLinkedTokenSource(new CancellationToken[] { cancellationToken });
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(new CancellationToken[] { cancellationToken });
 
         var message = new MemoryStream(2048);
 
@@ -601,6 +610,9 @@ public class EventBusClient : IEventBusClient
             Logger.LogWarning(ex, "OpenHAB websocket close failed during shutdown.");
         }
 
+        WSClient?.Dispose();
+        WSClient = null;
+
         Logger.LogTrace("Connection closed.");
     }
 
@@ -608,7 +620,7 @@ public class EventBusClient : IEventBusClient
     {
         TrackDesiredFilters(sendEvent);
 
-        var mcts = CancellationTokenSource.CreateLinkedTokenSource(StopProcessingTokenSource.Token, cancellationToken);
+        using var mcts = CancellationTokenSource.CreateLinkedTokenSource(StopProcessingTokenSource.Token, cancellationToken);
         sendEvent.ID = (++TransmitPacketCounter).ToString();
         sendEvent.Source = Options.SourceEntity;
         var serEvt = EventFactory.Serialize(sendEvent);
@@ -650,7 +662,7 @@ public class EventBusClient : IEventBusClient
     /// </summary>
     public async Task SendAsync(string packet, CancellationToken cancel)
     {
-        var mcts = CancellationTokenSource.CreateLinkedTokenSource(StopProcessingTokenSource.Token, cancel);
+        using var mcts = CancellationTokenSource.CreateLinkedTokenSource(StopProcessingTokenSource.Token, cancel);
         await (WSClient?.SendAsync(
             new ArraySegment<byte>(System.Text.Encoding.UTF8.GetBytes(packet)),
             WebSocketMessageType.Text,
@@ -699,5 +711,44 @@ public class EventBusClient : IEventBusClient
     public void Command<ItemStateType>(string itemName, ItemStateType state) where ItemStateType : struct
     {
         EnqueueTransmit(EventFactory.Command<ItemStateType>(itemName, state));
+    }
+
+    private bool _disposed;
+
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+
+        _disposed = true;
+
+        EventReceived -= EventBusClient_EventReceived;
+
+        try
+        {
+            StopProcessingTokenSource.Cancel();
+        }
+        catch
+        {
+            // Best effort during shutdown.
+        }
+
+        StopProcessingTokenSource.Dispose();
+
+        if (!SendingQueue.IsAddingCompleted)
+            SendingQueue.CompleteAdding();
+        if (!ReceivingQueue.IsAddingCompleted)
+            ReceivingQueue.CompleteAdding();
+
+        SendingQueue.Dispose();
+        ReceivingQueue.Dispose();
+
+        WSClient?.Dispose();
+        WSClient = null;
+
+        WebSocketReady.Dispose();
+        WebSocketReconnectRequired.Dispose();
+
+        WatchDog.Dispose();
     }
 }
