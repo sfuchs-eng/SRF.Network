@@ -22,13 +22,18 @@ public class MqttBrokerConnection : IHostedService, IMqttBrokerConnection, IDisp
     /// All subscriptions executed.
     /// </summary>
     private List<Subscription> Subscriptions { get; } = [];
+    private readonly Dictionary<SubscriptionKey, Subscription> _subscriptionsByKey = [];
+    private readonly Lock _subscriptionsLock = new();
 
     /// <summary>
     /// Queue of pending subscriptions not executed yet.
     /// </summary>
-    private BlockingCollection<Subscription> PendingSubscriptions { get; } = [];
+    private BlockingCollection<Subscription> PendingSubscriptions { get; }
 
-    private BlockingCollection<PublishingQueueItem> PublishingQueue { get; } = [];
+    private BlockingCollection<PublishingQueueItem> PublishingQueue { get; }
+
+    private long _droppedPublishCount;
+    private long _droppedSubscriptionCount;
 
     private CancellationTokenSource AbortOperations { get; set; } = new CancellationTokenSource();
 
@@ -49,7 +54,20 @@ public class MqttBrokerConnection : IHostedService, IMqttBrokerConnection, IDisp
         var pqi = new PublishingQueueItem(publisher);
         if (publishedEventHandler != null)
             pqi.Published += publishedEventHandler;
-        PublishingQueue.Add(pqi);
+
+        if (!PublishingQueue.TryAdd(pqi))
+        {
+            var dropped = Interlocked.Increment(ref _droppedPublishCount);
+            if (dropped == 1 || dropped % 100 == 0)
+            {
+                Logger.LogWarning(
+                    "Dropping MQTT publish for topic '{Topic}' because pending publish queue is full ({Capacity}). Total dropped publishes: {DroppedCount}.",
+                    publisher.Topic,
+                    PublishingQueue.BoundedCapacity,
+                    dropped);
+            }
+        }
+
         return pqi;
     }
 
@@ -65,10 +83,94 @@ public class MqttBrokerConnection : IHostedService, IMqttBrokerConnection, IDisp
     /// </summary>
     public Subscription Subscribe(string topicPattern, EventHandler<MessageReceivedEventArgs> handleMessageReceived, EventHandler<SubscribedEventArgs>? handleSubscribed = null)
     {
-        var subs = new Subscription(topicPattern, handleMessageReceived, handleSubscribed);
-        PendingSubscriptions.Add(subs);
+        var key = SubscriptionKey.Create(topicPattern, handleMessageReceived);
+        lock (_subscriptionsLock)
+        {
+            if (_subscriptionsByKey.TryGetValue(key, out var existing))
+            {
+                if (handleSubscribed is not null)
+                    existing.Subscribed += handleSubscribed;
+
+                Logger.LogTrace("Duplicate MQTT subscription request ignored for '{mqttTopic}'.", topicPattern);
+                return existing;
+            }
+        }
+
+        var subs = new Subscription(topicPattern, handleMessageReceived, handleSubscribed, subscription => _ = Unsubscribe(subscription));
+
+        lock (_subscriptionsLock)
+        {
+            _subscriptionsByKey[key] = subs;
+        }
+
+        if (!PendingSubscriptions.TryAdd(subs))
+        {
+            var dropped = Interlocked.Increment(ref _droppedSubscriptionCount);
+            if (dropped == 1 || dropped % 20 == 0)
+            {
+                Logger.LogWarning(
+                    "Dropping MQTT subscription for topic pattern '{TopicPattern}' because pending subscription queue is full ({Capacity}). Total dropped subscriptions: {DroppedCount}.",
+                    topicPattern,
+                    PendingSubscriptions.BoundedCapacity,
+                    dropped);
+            }
+
+            lock (_subscriptionsLock)
+            {
+                _subscriptionsByKey.Remove(key);
+            }
+
+            subs.Deactivate();
+            return subs;
+        }
+
         Logger.LogTrace("Subscription to '{mqttTopic}' queued.", topicPattern);
         return subs;
+    }
+
+    public bool Unsubscribe(Subscription subscription)
+    {
+        if (subscription is null)
+            return false;
+
+        SubscriptionKey? keyToRemove = null;
+
+        lock (_subscriptionsLock)
+        {
+            foreach (var entry in _subscriptionsByKey)
+            {
+                if (!ReferenceEquals(entry.Value, subscription))
+                    continue;
+
+                keyToRemove = entry.Key;
+                break;
+            }
+
+            if (keyToRemove is null)
+                return false;
+
+            _subscriptionsByKey.Remove(keyToRemove.Value);
+            Subscriptions.RemoveAll(s => ReferenceEquals(s, subscription));
+        }
+
+        subscription.Deactivate();
+
+        if (Client?.IsConnected ?? false)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Client.UnsubscribeAsync(subscription.TopicPattern, AbortOperations.Token);
+                }
+                catch (Exception ex)
+                {
+                    Logger.LogDebug(ex, "Best-effort MQTT unsubscribe failed for topic pattern '{mqttTopic}'.", subscription.TopicPattern);
+                }
+            });
+        }
+
+        return true;
     }
 
     /// <summary>
@@ -184,7 +286,7 @@ public class MqttBrokerConnection : IHostedService, IMqttBrokerConnection, IDisp
             var sub = PendingSubscriptions.Take(cancel); // block until there's one.
             if (cancel.IsCancellationRequested)
                 return;
-            if (!(sub is SubscriptionTrigger))
+            if (!(sub is SubscriptionTrigger) && sub.IsActive)
                 Subscriptions.Add(sub);
 
             await Task.Delay(TimeSpan.FromSeconds(Config.SubscriptionDelay), cancel);
@@ -194,7 +296,7 @@ public class MqttBrokerConnection : IHostedService, IMqttBrokerConnection, IDisp
                 sub = PendingSubscriptions.Take(cancel); // non-blocking because there is at least 1 to take.
                 if (cancel.IsCancellationRequested)
                     return;
-                if (!cancel.IsCancellationRequested && !(sub is SubscriptionTrigger))
+                if (!cancel.IsCancellationRequested && !(sub is SubscriptionTrigger) && sub.IsActive)
                     Subscriptions.Add(sub);
             }
 
@@ -209,6 +311,7 @@ public class MqttBrokerConnection : IHostedService, IMqttBrokerConnection, IDisp
             try
             {
                 var filters = Subscriptions
+                    .Where(s => s.IsActive)
                         .Select(s => s.TopicPattern)
                         .Distinct()
                         .Select(s => fb.WithTopic(s).Build())
@@ -225,6 +328,7 @@ public class MqttBrokerConnection : IHostedService, IMqttBrokerConnection, IDisp
 
                 var subsResDix = subsRes.Items.ToDictionary(k => k.TopicFilter.Topic, v => v);
                 var notificationTasks = Subscriptions
+                    .Where(s => s.IsActive)
                     .Select(s => new { Subs = s, Res = subsResDix[s.TopicPattern] })
                     .Select(async p =>
                     {
@@ -354,6 +458,12 @@ public class MqttBrokerConnection : IHostedService, IMqttBrokerConnection, IDisp
         Logger = logger;
         MqttNetLogger = mqttNetLogger;
         MqttClientFactory = new MqttClientFactory(MqttNetLogger);
+
+        var maxPendingSubscriptions = Math.Max(1, Config.MaxPendingSubscriptions);
+        var maxPendingPublishes = Math.Max(1, Config.MaxPendingPublishes);
+
+        PendingSubscriptions = new BlockingCollection<Subscription>(maxPendingSubscriptions);
+        PublishingQueue = new BlockingCollection<PublishingQueueItem>(maxPendingPublishes);
     }
 
     public void Dispose(bool disposing)
@@ -386,6 +496,7 @@ public class MqttBrokerConnection : IHostedService, IMqttBrokerConnection, IDisp
         using var timeoutCts = new CancellationTokenSource(TimeSpan.FromMinutes(30));
         using var canceller = CancellationTokenSource.CreateLinkedTokenSource(AbortOperations.Token, timeoutCts.Token);
         var matchingHandlerTasks = Subscriptions
+            .Where(s => s.IsActive)
             .Where(s => MqttTopicFilterComparer.Compare(arg.ApplicationMessage.Topic, s.TopicPattern) == MqttTopicFilterCompareResult.IsMatch)
             .Select(s => Task.Run(() =>
             {
@@ -411,7 +522,10 @@ public class MqttBrokerConnection : IHostedService, IMqttBrokerConnection, IDisp
     {
         Logger.LogInformation("MQTT connected event.");
         synchronizeConnected.Set();
-        PendingSubscriptions.Add(new SubscriptionTrigger()); // cause subscription of all topics registered & queued.
+        if (!PendingSubscriptions.TryAdd(new SubscriptionTrigger()))
+        {
+            Logger.LogWarning("Unable to enqueue MQTT subscription trigger because pending subscription queue is full ({Capacity}).", PendingSubscriptions.BoundedCapacity);
+        }
         await Task.CompletedTask;
     }
 
@@ -420,5 +534,11 @@ public class MqttBrokerConnection : IHostedService, IMqttBrokerConnection, IDisp
         synchronizeConnected.Reset();
         Logger.LogInformation("MQTT disconnected event.");
         await Task.CompletedTask;
+    }
+
+    private readonly record struct SubscriptionKey(string TopicPattern, object? HandlerTarget, string HandlerMethod)
+    {
+        public static SubscriptionKey Create(string topicPattern, EventHandler<MessageReceivedEventArgs> handler)
+            => new(topicPattern, handler.Target, handler.Method.ToString() ?? handler.Method.Name);
     }
 }

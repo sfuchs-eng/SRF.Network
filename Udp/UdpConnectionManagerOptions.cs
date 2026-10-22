@@ -30,4 +30,16 @@ public class UdpConnectionManagerOptions
     /// Whether to automatically connect on startup. Default is true.
     /// </summary>
     public bool AutoConnect { get; set; } = true;
+
+    /// <summary>
+    /// Maximum number of UDP messages buffered in memory waiting for transmit.
+    /// When this cap is reached, the oldest messages are dropped to make room.
+    /// </summary>
+    public int MaxQueuedMessages { get; set; } = 10_000;
+
+    /// <summary>
+    /// Maximum age of a queued UDP message before it is considered stale and discarded.
+    /// Set to <see cref="TimeSpan.Zero"/> or a negative value to disable age-based expiration.
+    /// </summary>
+    public TimeSpan MaxQueueItemAge { get; set; } = TimeSpan.FromMinutes(5);
 }

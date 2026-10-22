@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using SRF.Network.Knx.Connection;
+using Microsoft.Extensions.Logging;
 
 namespace SRF.Network.Knx.IpRouting;
 
@@ -14,25 +15,52 @@ namespace SRF.Network.Knx.IpRouting;
 /// </summary>
 public sealed class KnxIpRoutingQueue : IKnxIpRoutingQueue, IDisposable
 {
-    private readonly BlockingCollection<KnxIpRoutingQueueItem> _queue = new();
+    private readonly BlockingCollection<KnxIpRoutingQueueItem> _queue;
     private readonly KnxBusRateLimiter _rateLimiter;
+    private readonly int _maxQueuedTelegrams;
+    private readonly ILogger<KnxIpRoutingQueue> _logger;
+    private long _droppedOnOverflow;
 
     /// <summary>
     /// Initializes a new instance of <see cref="KnxIpRoutingQueue"/>.
     /// </summary>
-    public KnxIpRoutingQueue(KnxIpRoutingOptions options, TimeProvider timeProvider)
+    public KnxIpRoutingQueue(KnxIpRoutingOptions options, TimeProvider timeProvider, ILogger<KnxIpRoutingQueue> logger)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(timeProvider);
+        ArgumentNullException.ThrowIfNull(logger);
 
         _rateLimiter = new KnxBusRateLimiter(options, timeProvider);
+        _logger = logger;
+        _maxQueuedTelegrams = Math.Max(1, options.MaxQueuedTelegrams);
+        _queue = new BlockingCollection<KnxIpRoutingQueueItem>(_maxQueuedTelegrams);
     }
 
     /// <inheritdoc/>
     public void Enqueue(byte[] data, int bits)
     {
         ArgumentNullException.ThrowIfNull(data);
-        _queue.Add(new KnxIpRoutingQueueItem(data, bits));
+
+        var queueItem = new KnxIpRoutingQueueItem(data, bits);
+        while (!_queue.IsAddingCompleted)
+        {
+            if (_queue.TryAdd(queueItem))
+                return;
+
+            if (!_queue.TryTake(out _))
+                break;
+
+            var dropped = Interlocked.Increment(ref _droppedOnOverflow);
+            if (dropped == 1 || dropped % 100 == 0)
+            {
+                _logger.LogWarning(
+                    "KNX routing queue overflow. Dropped oldest queued telegram to keep queue bounded at {Capacity}. Total overflow drops: {DroppedCount}.",
+                    _maxQueuedTelegrams,
+                    dropped);
+            }
+        }
+
+        throw new InvalidOperationException("Cannot enqueue KNX routing telegram because queue is not accepting items.");
     }
 
     /// <inheritdoc/>

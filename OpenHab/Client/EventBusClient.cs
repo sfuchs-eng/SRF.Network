@@ -56,6 +56,8 @@ public class EventBusClient : IEventBusClient, IDisposable
 
     private SemaphoreSlim WebSocketReady { get; } = new SemaphoreSlim(0, 1);
     private SemaphoreSlim WebSocketReconnectRequired { get; set; } = new SemaphoreSlim(0, 1);
+    private long _droppedOutboundEvents;
+    private long _droppedInboundEvents;
 
     public EventBusClient(IOptions<EventBusClientOptions> options, IEventFactory eventFactory, ILogger<EventBusClient> logger, TimeProvider? timeProvider = null)
     {
@@ -66,6 +68,9 @@ public class EventBusClient : IEventBusClient, IDisposable
         _timeProvider = timeProvider ?? TimeProvider.System;
         WatchDog = new PingPongWatchDog(this, WatchDogTimeoutHandler, logger);
         EventReceived += EventBusClient_EventReceived;
+
+        SendingQueue = CreateSendingQueue();
+        ReceivingQueue = CreateReceivingQueue();
 
         Buffer = WebSocket.CreateClientBuffer(Options.ClientBufferSize, Options.ClientBufferSize);
     }
@@ -111,7 +116,7 @@ public class EventBusClient : IEventBusClient, IDisposable
     {
         if (!Options.Enable)
         {
-            Logger.LogWarning("OpenHAB Event Bus Client is disabled by configuration - not connecting. Queues will accumulate infinitely.");
+            Logger.LogWarning("OpenHAB Event Bus Client is disabled by configuration - not connecting.");
             while (!cancellationToken.IsCancellationRequested)
                 await Task.Delay(1000 * 60, cancellationToken);
             // must only return once connection gets closed --> Task canceled.
@@ -134,12 +139,12 @@ public class EventBusClient : IEventBusClient, IDisposable
         if ( ReceivingQueue == null || ReceivingQueue.IsAddingCompleted )
         {
             ReceivingQueue?.Dispose();
-            ReceivingQueue = new BlockingCollection<EventReceivedEventArgs>();
+            ReceivingQueue = CreateReceivingQueue();
         }
         if ( SendingQueue == null || SendingQueue.IsAddingCompleted )
         {
             SendingQueue?.Dispose();
-            SendingQueue = new BlockingCollection<IEvent>();
+            SendingQueue = CreateSendingQueue();
         }
 
         await CreateAndConnectWebSocket(cancellationToken);
@@ -458,7 +463,10 @@ public class EventBusClient : IEventBusClient, IDisposable
                         continue;
                     if (evt.Type == EventType.WebSocketEvent && evt is WebSocketEvent wse && wse.IsResponseFailed)
                         Logger.LogError("Failure response: {evt}", wse.ToString());
-                    ReceivingQueue.Add(new EventReceivedEventArgs(evt, _timeProvider.GetUtcNow()));
+                    if (!TryAddWithDropOldest(ReceivingQueue, new EventReceivedEventArgs(evt, _timeProvider.GetUtcNow()), "inbound", ref _droppedInboundEvents))
+                    {
+                        Logger.LogDebug("Dropped inbound OpenHAB event because receiving queue is no longer accepting new items.");
+                    }
                     Logger.LogTrace("Queued event for notifier: type={eventType}, topic={topic}", evt.Type, evt.Topic);
                 }
                 catch ( InvalidOperationException )
@@ -481,13 +489,16 @@ public class EventBusClient : IEventBusClient, IDisposable
         cancellation);
     }
 
-    protected BlockingCollection<IEvent> SendingQueue { get; set; } = new BlockingCollection<IEvent>();
-    protected BlockingCollection<EventReceivedEventArgs> ReceivingQueue { get; set; } = new BlockingCollection<EventReceivedEventArgs>();
+    protected BlockingCollection<IEvent> SendingQueue { get; set; }
+    protected BlockingCollection<EventReceivedEventArgs> ReceivingQueue { get; set; }
 
     public void EnqueueTransmit(IEvent sendEvent)
     {
         TrackDesiredFilters(sendEvent);
-        SendingQueue.Add(sendEvent);
+        if (!TryAddWithDropOldest(SendingQueue, sendEvent, "outbound", ref _droppedOutboundEvents))
+        {
+            Logger.LogDebug("Dropped outbound OpenHAB event because sending queue is no longer accepting new items.");
+        }
     }
 
     /// <summary>
@@ -711,6 +722,36 @@ public class EventBusClient : IEventBusClient, IDisposable
     public void Command<ItemStateType>(string itemName, ItemStateType state) where ItemStateType : struct
     {
         EnqueueTransmit(EventFactory.Command<ItemStateType>(itemName, state));
+    }
+
+    private BlockingCollection<IEvent> CreateSendingQueue()
+        => new BlockingCollection<IEvent>(Math.Max(1, Options.MaxPendingOutboundEvents));
+
+    private BlockingCollection<EventReceivedEventArgs> CreateReceivingQueue()
+        => new BlockingCollection<EventReceivedEventArgs>(Math.Max(1, Options.MaxPendingInboundEvents));
+
+    private bool TryAddWithDropOldest<T>(BlockingCollection<T> queue, T item, string queueName, ref long droppedCounter)
+    {
+        while (!queue.IsAddingCompleted)
+        {
+            if (queue.TryAdd(item))
+                return true;
+
+            if (!queue.TryTake(out _))
+                return false;
+
+            var dropped = Interlocked.Increment(ref droppedCounter);
+            if (dropped == 1 || dropped % 200 == 0)
+            {
+                Logger.LogWarning(
+                    "OpenHAB {QueueName} queue reached capacity ({Capacity}). Dropping oldest queued item(s). Total dropped: {DroppedCount}.",
+                    queueName,
+                    queue.BoundedCapacity,
+                    dropped);
+            }
+        }
+
+        return false;
     }
 
     private bool _disposed;

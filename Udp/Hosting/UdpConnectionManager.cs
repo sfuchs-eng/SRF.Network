@@ -133,10 +133,25 @@ public class UdpConnectionManager : BackgroundService
                 }
 
                 // Check if connected — requeue and wait rather than dropping the message
+                if (IsStale(item, out var queuedAge))
+                {
+                    _logger.LogWarning("[{ConnectionName}] Dropping stale UDP message aged {AgeSeconds:F1}s before send attempt.", _name, queuedAge.TotalSeconds);
+                    item.NotifyFailed(_timeProvider.GetUtcNow(), $"Dropped stale queued message older than {_options.MaxQueueItemAge}.");
+                    continue;
+                }
+
                 if (!Client.IsConnected)
                 {
                     _logger.LogDebug("[{ConnectionName}] UDP client disconnected, requeueing message and waiting for connection", _name);
-                    _queue.Requeue(item);
+                    if (!IsStale(item, out queuedAge))
+                    {
+                        _queue.Requeue(item);
+                    }
+                    else
+                    {
+                        _logger.LogWarning("[{ConnectionName}] Dropping stale UDP message aged {AgeSeconds:F1}s while disconnected.", _name, queuedAge.TotalSeconds);
+                        item.NotifyFailed(_timeProvider.GetUtcNow(), $"Dropped stale queued message older than {_options.MaxQueueItemAge}.");
+                    }
                     await Task.Delay(TimeSpan.FromSeconds(_options.SendRetryInterval), cancellationToken).ConfigureAwait(false);
                     continue;
                 }
@@ -151,7 +166,16 @@ public class UdpConnectionManager : BackgroundService
                     {
                         _logger.LogDebug("[{ConnectionName}] Requeueing failed message (attempt {Attempts}/{MaxAttempts})",
                             _name, item.Attempts, _options.MaxSendAttempts);
-                        _queue.Requeue(item);
+                        if (!IsStale(item, out queuedAge))
+                        {
+                            _queue.Requeue(item);
+                        }
+                        else
+                        {
+                            _logger.LogWarning("[{ConnectionName}] Dropping stale UDP message aged {AgeSeconds:F1}s after send failure.", _name, queuedAge.TotalSeconds);
+                            item.NotifyFailed(_timeProvider.GetUtcNow(), $"Dropped stale queued message older than {_options.MaxQueueItemAge}.");
+                            continue;
+                        }
                         await Task.Delay(TimeSpan.FromSeconds(_options.SendRetryInterval), cancellationToken).ConfigureAwait(false);
                     }
                     else
@@ -196,6 +220,15 @@ public class UdpConnectionManager : BackgroundService
             _logger.LogWarning(ex, "[{ConnectionName}] Failed to send UDP message (attempt {Attempts})", _name, item.Attempts);
             return false;
         }
+    }
+
+    private bool IsStale(UdpQueueItem item, out TimeSpan queuedAge)
+    {
+        queuedAge = _timeProvider.GetUtcNow() - item.QueuedAt;
+        if (_options.MaxQueueItemAge <= TimeSpan.Zero)
+            return false;
+
+        return queuedAge > _options.MaxQueueItemAge;
     }
 
     public override async Task StopAsync(CancellationToken cancellationToken)

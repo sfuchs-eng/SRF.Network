@@ -9,10 +9,12 @@ namespace SRF.Network.Udp;
 /// </summary>
 public sealed class UdpMessageQueue : IUdpMessageQueue, IDisposable
 {
-    private readonly BlockingCollection<UdpQueueItem> _queue = new();
+    private readonly BlockingCollection<UdpQueueItem> _queue;
     private readonly ILogger<UdpMessageQueue> _logger;
     private readonly TimeProvider _timeProvider;
+    private readonly int _maxQueuedMessages;
     private bool _disposed;
+    private long _droppedOnOverflow;
 
     /// <summary>
     /// The underlying UDP multicast client used for actual transport.
@@ -24,11 +26,13 @@ public sealed class UdpMessageQueue : IUdpMessageQueue, IDisposable
     public int QueuedMessageCount => _queue.Count;
     public bool IsCompleted => _queue.IsCompleted;
 
-    public UdpMessageQueue(IUdpMulticastClient client, ILogger<UdpMessageQueue> logger, TimeProvider timeProvider)
+    public UdpMessageQueue(IUdpMulticastClient client, ILogger<UdpMessageQueue> logger, TimeProvider timeProvider, int maxQueuedMessages)
     {
         Client = client ?? throw new ArgumentNullException(nameof(client));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
+        _maxQueuedMessages = Math.Max(1, maxQueuedMessages);
+        _queue = new BlockingCollection<UdpQueueItem>(_maxQueuedMessages);
     }
 
     /// <inheritdoc />
@@ -40,7 +44,7 @@ public sealed class UdpMessageQueue : IUdpMessageQueue, IDisposable
             throw new InvalidOperationException("Cannot enqueue: the message queue has been shut down.");
 
         var item = new UdpQueueItem(data, _timeProvider.GetUtcNow());
-        _queue.Add(item);
+        TryEnqueueWithOverflowHandling(item, "enqueue");
         _logger.LogTrace("Enqueued UDP message ({ByteCount} bytes). Queue depth: {QueueDepth}",
             data.Length, _queue.Count);
         return item;
@@ -60,7 +64,7 @@ public sealed class UdpMessageQueue : IUdpMessageQueue, IDisposable
     internal void Requeue(UdpQueueItem item)
     {
         ArgumentNullException.ThrowIfNull(item);
-        _queue.Add(item);
+        TryEnqueueWithOverflowHandling(item, "requeue");
     }
 
     /// <summary>
@@ -75,5 +79,29 @@ public sealed class UdpMessageQueue : IUdpMessageQueue, IDisposable
             return;
         _queue.Dispose();
         _disposed = true;
+    }
+
+    private void TryEnqueueWithOverflowHandling(UdpQueueItem item, string operation)
+    {
+        while (!_queue.IsAddingCompleted)
+        {
+            if (_queue.TryAdd(item))
+                return;
+
+            if (!_queue.TryTake(out _))
+                break;
+
+            var dropped = Interlocked.Increment(ref _droppedOnOverflow);
+            if (dropped == 1 || dropped % 100 == 0)
+            {
+                _logger.LogWarning(
+                    "UDP queue overflow during {Operation}. Dropped oldest queued message to keep queue bounded at {Capacity}. Total overflow drops: {DroppedCount}.",
+                    operation,
+                    _maxQueuedMessages,
+                    dropped);
+            }
+        }
+
+        throw new InvalidOperationException("Cannot enqueue UDP message because queue is not accepting items.");
     }
 }

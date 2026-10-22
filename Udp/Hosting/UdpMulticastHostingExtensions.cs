@@ -114,7 +114,8 @@ public static class UdpMulticastHostingExtensions
             var client = sp.GetRequiredKeyedService<IUdpMulticastClient>(name);
             var logger = sp.GetRequiredService<ILogger<UdpMessageQueue>>();
             var tp     = sp.GetRequiredService<TimeProvider>();
-            return new UdpMessageQueue(client, logger, tp);
+            var managerOptions = sp.GetRequiredService<IOptionsMonitor<UdpConnectionManagerOptions>>().Get(name);
+            return new UdpMessageQueue(client, logger, tp, managerOptions.MaxQueuedMessages);
         });
 
         // Interface keyed singleton — consumers inject this to enqueue messages.

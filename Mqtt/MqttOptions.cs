@@ -38,4 +38,16 @@ public class MqttOptions
     /// How many seconds to wait for additional subscriptions being enqueued prior subscribing with the broker?
     /// </summary>
     public double SubscriptionDelay { get; internal set; } = 1;
+
+    /// <summary>
+    /// Maximum number of publish operations kept in memory while waiting for broker availability.
+    /// New publish requests are dropped when this queue is full.
+    /// </summary>
+    public int MaxPendingPublishes { get; set; } = 20_000;
+
+    /// <summary>
+    /// Maximum number of pending subscription registrations kept in memory.
+    /// New subscription requests are dropped when this queue is full.
+    /// </summary>
+    public int MaxPendingSubscriptions { get; set; } = 2_000;
 }

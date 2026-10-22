@@ -49,6 +49,18 @@ namespace SRF.Network.OpenHab.Client
         public int ReconnectWaitTime { get; set; } = 5000;
 
         /// <summary>
+        /// Maximum number of outbound websocket events kept in memory while reconnecting.
+        /// Older queued outbound events are dropped when this limit is reached.
+        /// </summary>
+        public int MaxPendingOutboundEvents { get; set; } = 10_000;
+
+        /// <summary>
+        /// Maximum number of inbound websocket events buffered before notifier processing.
+        /// Older buffered inbound events are dropped when this limit is reached.
+        /// </summary>
+        public int MaxPendingInboundEvents { get; set; } = 10_000;
+
+        /// <summary>
         /// Enables insecure TLS certificate validation for self-signed or otherwise untrusted certificates.
         /// Use only for trusted private networks.
         /// </summary>

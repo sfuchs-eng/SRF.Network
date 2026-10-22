@@ -150,7 +150,8 @@ public static class ExtensionsHosting
         {
             var routingOpts  = sp.GetRequiredService<IOptions<KnxIpRoutingOptions>>();
             var timeProvider = sp.GetRequiredService<TimeProvider>();
-            return new KnxIpRoutingQueue(routingOpts.Value, timeProvider);
+            var logger = sp.GetRequiredService<ILogger<KnxIpRoutingQueue>>();
+            return new KnxIpRoutingQueue(routingOpts.Value, timeProvider, logger);
         });
         services.AddKeyedSingleton<IKnxIpRoutingQueue>(
             name, (sp, _) => sp.GetRequiredKeyedService<KnxIpRoutingQueue>(name));

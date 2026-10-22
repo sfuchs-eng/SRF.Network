@@ -44,4 +44,10 @@ public interface IMqttBrokerConnection : IHostedService, IDisposable
     /// <param name="topicPattern">topic filter pattern</param>
     /// <param name="handleMessageReceived">application message received handler. Is only called in case the topic matches the given filter pattern.</param>
     Subscription Subscribe(string topicPattern, EventHandler<MessageReceivedEventArgs> handleMessageReceived, EventHandler<SubscribedEventArgs>? handleSubscribed = null);
+
+    /// <summary>
+    /// Unregisters a previously returned <see cref="Subscription"/>.
+    /// </summary>
+    /// <returns><see langword="true"/> if the subscription was removed; otherwise <see langword="false"/>.</returns>
+    bool Unsubscribe(Subscription subscription);
 }
