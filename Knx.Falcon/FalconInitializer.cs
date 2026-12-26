@@ -28,11 +28,12 @@ public class FalconInitializer
             throw new ApplicationException($"{nameof(FalconInitializer)} must be used as singleton only.");
         bool success = true;
 
-        // KNX master data sanity check
+        // Breaking change note: knx_master.xml is expected at the externally configured folder,
+        // not copied from SRF.Knx.Config into this application's output directory.
         var needKnxMasterFile = Path.Combine(config.KnxMasterFolder, "knx_master.xml");
         if (!File.Exists(needKnxMasterFile))
         {
-            logger.LogWarning("There's no '{knxMasterFileName}' file. Falcon SDK functionality might be limited.", needKnxMasterFile);
+            logger.LogWarning("Required KNX master data file not found at '{knxMasterFileName}'. Configure Knx:System:KnxMasterFolder to the installed ETS master data folder. Falcon SDK functionality might be limited.", needKnxMasterFile);
             success = false;
         }
 

@@ -29,19 +29,17 @@ public class MyService(IKnxConnection knx)
 
 ## `AddKnxIpRouting(name)` — What Gets Registered
 
-| Service | Type |
-|---------|------|
-| `IKnxConnection` | `KnxConnection` |
-| `IKnxBus` | `KnxIpRoutingBus` (UDP transport) |
-| `IDptResolver` | `KnxDptResolver` |
-| `IDptFactory` | `DptMemoryCache(DptFactory)` |
-| `IPdtEncoderFactory` | `PdtEncoderFactory` |
-| `IDptNumericInfoFactory` | `DptNumericInfoFactory` |
-| `IKnxConfigFactory` | `KnxConfigFactory` |
-| `DomainConfiguration` | loaded from `KnxConfiguration.EtsGAExportFile` |
-| `[FromKeyedServices(name)] IUdpMulticastClient` | `UdpMulticastClient` |
-| `[FromKeyedServices(name)] IUdpMessageQueue` | `UdpMessageQueue` |
-| `IHostedService` | `UdpConnectionManager` (reconnect + drain send queue) |
+- `IKnxConnection`: `KnxConnection`
+- `IKnxBus`: `KnxIpRoutingBus` (UDP transport)
+- `IDptResolver`: `KnxDptResolver`
+- `IDptFactory`: `DptMemoryCache(DptFactory)`
+- `IPdtEncoderFactory`: `PdtEncoderFactory`
+- `IDptNumericInfoFactory`: `DptNumericInfoFactory`
+- `IKnxConfigFactory`: `KnxConfigFactory`
+- `DomainConfiguration`: loaded from `KnxConfiguration.EtsGAExportFile`
+- `[FromKeyedServices(name)] IUdpMulticastClient`: `UdpMulticastClient`
+- `[FromKeyedServices(name)] IUdpMessageQueue`: `UdpMessageQueue`
+- `IHostedService`: `UdpConnectionManager` (reconnect + drain send queue)
 
 ## Consumer Must Register
 
@@ -77,7 +75,9 @@ services.AddSingleton<IKnxMasterDataProvider, KnxMasterDataProvider>();
 services.AddKnxIpRouting("Knx");
 ```
 
-The KNX master data folder is configurable via `Knx:KnxMasterFolder` (defaults to `%AppData%/knx-master`). Download the KNX master data XML from the KNX Association and place it there.
+The KNX master data folder is configurable via `Knx:System:KnxMasterFolder` (defaults to `%AppData%/knx-master`). Download the KNX master data XML from the KNX Association and place it there.
+
+Breaking change: `SRF.Knx.Config` no longer copies `knx_master.xml` into consumer build output directories. Each consuming application must configure `Knx:System:KnxMasterFolder` to the installed ETS master-data location on the target system.
 
 ### `DomainConfiguration`
 
@@ -88,10 +88,16 @@ Required by `IDptResolver` to map group addresses to DPTs. Loaded automatically 
 ```json
 {
   "Knx": {
-    "ConnectionString": "Type=IpRouting;KnxAddress=1.1.5",
-    "EtsGAExportFile": "GroupAddressExport.xml",
-    "KnxDomainConfigFile": "KnxDomainConfig.json",
-    "KnxMasterFolder": "/etc/knx-master"
+    "Connections": {
+      "default": {
+        "ConnectionString": "Type=IpRouting;KnxAddress=1.1.5"
+      }
+    },
+    "System": {
+      "EtsGAExportFile": "GroupAddressExport.xml",
+      "KnxDomainConfigFile": "KnxDomainConfig.json",
+      "KnxMasterFolder": "/etc/knx-master"
+    }
   },
   "Udp": {
     "Connections": {
@@ -109,8 +115,7 @@ Required by `IDptResolver` to map group addresses to DPTs. Loaded automatically 
 }
 ```
 
-| Key | Description |
-|-----|-------------|
-| `Knx:ConnectionString` | Falcon SDK syntax: `;`-separated `key=value`. `KnxAddress` sets the local individual address used in outbound cEMI frames (default: `0.0.1`). |
-| `Knx:EtsGAExportFile` | Path to the ETS group address export XML file (required for DPT resolution). |
-| `Udp:Connections:{name}` | UDP multicast address and port for KNX/IP Routing (standard: `224.0.23.12:3671`). |
+- `Knx:Connections:{name}:ConnectionString`: Falcon SDK syntax with `;`-separated `key=value` pairs. `KnxAddress` sets the local individual address used in outbound cEMI frames (default: `0.0.1`).
+- `Knx:System:EtsGAExportFile`: Path to the ETS group address export XML file (required for DPT resolution).
+- `Knx:System:KnxMasterFolder`: Folder containing `knx_master.xml` installed with ETS on the target system.
+- `Udp:Connections:{name}`: UDP multicast address and port for KNX/IP Routing (standard: `224.0.23.12:3671`).
